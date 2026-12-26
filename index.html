@@ -171,6 +171,14 @@ textarea{width:100%;border:1.5px solid #c9d6cb;border-radius:8px;padding:8px 10p
 .tabela tr.click:hover td{background:#f7fbf7}
 .tabela tr.novo td{background:#fffbea}
 
+/* patologia */
+.filtros{display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:0 14px}
+.f select{width:100%;border:1.5px solid #c9d6cb;border-radius:8px;padding:10px 11px;font-size:16px;background:#fff}
+.st.quebra{white-space:normal;border-radius:10px}
+#plista{overflow-x:auto}
+.so-cel{display:none}
+@media (max-width:640px){.so-cel{display:block;font-weight:600;color:var(--verde-esc)}#plista .tabela{font-size:13px}#plista th,#plista td{padding:8px 6px}#plista td:first-child{white-space:nowrap}#plista .st{font-size:11px;padding:3px 7px}}
+
 /* visualização */
 .ver-cab{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:12px}
 .ver-cab .esp{flex:1}
@@ -359,6 +367,7 @@ function backendSupabase(){
     async contar(status){ await pronto; const {count}=await sb.from('solicitacoes').select('id',{count:'exact',head:true}).eq('status',status); return count||0; },
     async obter(id){ await pronto; return ok(await sb.from('solicitacoes').select('*').eq('id',id).maybeSingle()); },
     async atualizar(id,patch){ await pronto; return ok(await sb.from('solicitacoes').update(patch).eq('id',id).select().single()); },
+    async cliente(){ await pronto; return sb; },
     async uid(){ if(uidCache) return uidCache; const s=await self.sessao(); return s?.uid; },
   };
   return self;
@@ -395,7 +404,7 @@ function backendDemo(){
 }
 
 const api = DEMO ? backendDemo() : backendSupabase();
-const estado = { perfil:null, equipe:false, recuperacao:false, painelFiltro:'enviada', busca:'', pollTimer:null };
+const estado = { perfil:null, equipe:false, papelPato:null, recuperacao:false, painelFiltro:'enviada', busca:'', pollTimer:null };
 
 /* API para o Claude (skill de cadastro no WorkVet) */
 window.TecLabAPI = {
@@ -415,24 +424,26 @@ function moldura(conteudo){
      <label><input type="checkbox" id="demoEq" ${estado.equipe?'checked':''}> ver como equipe Tec Lab</label></div>`:''}
   <header class="topo nao-imprimir">
     <a href="#/"><img src="${LOGO}" alt="Tec Lab"></a>
-    <div class="tit">Solicitações online<small>${h(nome)}</small></div>
+    <div class="tit">${soPato()?'Patologia':'Solicitações online'}<small>${h(soPato()&&!ehLab()?'Prof. Fabrizio':nome)}</small></div>
     <div class="esp"></div>
-    ${estado.equipe ? `<a class="btn sec peq" href="#/painel">Painel</a>` : `<a class="btn peq" href="#/nova">+ Nova</a>`}
+    ${estado.papelPato && estado.equipe ? `<a class="btn sec peq" href="#/pato">Patologia</a>`:''}
+    ${soPato() ? (ehLab()?`<a class="btn peq" href="#/pato-nova">+ Solicitar</a>`:'') : estado.equipe ? `<a class="btn sec peq" href="#/painel">Painel</a>` : `<a class="btn peq" href="#/nova">+ Nova</a>`}
     <button class="menu-btn" id="menuBtn" aria-label="Menu">☰</button>
   </header>
   <div id="menu" class="menu oculto nao-imprimir">
     <div class="quem">${h(p.email||'')}</div>
     ${estado.equipe?`<a href="#/painel">Painel Tec Lab</a>`:''}
-    <a href="#/nova">Nova solicitação</a>
+    ${estado.papelPato?`<a href="#/pato">Exames de patologia</a>${ehLab()?`<a href="#/pato-nova">Solicitar exame de patologia</a>`:''}<a href="#/pato-extrato">Extrato de patologia</a>`:''}
+    ${soPato()?'':`<a href="#/nova">Nova solicitação</a>
     <a href="#/minhas">Minhas solicitações</a>
-    <a href="#/perfil">Meu cadastro</a>
+    <a href="#/perfil">Meu cadastro</a>`}
     <a href="https://wa.me/${CONFIG.WHATSAPP}" target="_blank" rel="noopener">Falar com o Tec Lab (WhatsApp)</a>
     <button id="sairBtn">Sair</button>
   </div>
   <main>${conteudo}</main>`;
   $('#menuBtn').onclick = e => { e.stopPropagation(); $('#menu').classList.toggle('oculto'); };
   document.addEventListener('click', ()=>$('#menu')?.classList.add('oculto'), {once:true});
-  $('#sairBtn').onclick = async ()=>{ await api.sair(); estado.perfil=null; estado.equipe=false; location.hash='#/'; rota(); };
+  $('#sairBtn').onclick = async ()=>{ await api.sair(); estado.perfil=null; estado.equipe=false; estado.papelPato=null; estado.pato.filtro=null; estado.pato.ext=null; estado.pato.busca=''; estado.nomeSolicitante=null; clearInterval(estado.pato.timer); location.hash='#/'; rota(); };
   const dq=$('#demoEq'); if(dq) dq.onchange=()=>{ api.setEquipe(dq.checked); estado.equipe=dq.checked; location.hash = dq.checked?'#/painel':'#/minhas'; rota(); };
 }
 
@@ -940,16 +951,300 @@ async function telaPerfil(){
   $('#salvar').onclick=async ()=>{ const v=id=>$('#'+id).value.trim(); try{ await api.salvarPerfil({clinica:v('clinica'),nome:v('nome'),crmv:v('crmv'),telefone:v('telefone')}); estado.perfil=await api.perfil(); toast('Cadastro salvo.'); location.hash='#/'; }catch(e){ toast(traduzErro(e),4000); } };
 }
 
+/* ================== PATOLOGIA (Tec Lab ⇄ Prof. Fabrizio) ==================
+   Separado das solicitações das clínicas: tabela própria (pato_solicitacoes).
+   Nada daqui aparece no painel da recepção nem na TecLabAPI (WorkVet).
+   Papéis: 'lab' = Dr. Jan e vets liberados · 'patologista' = Prof. Fabrizio */
+const PATO_EXAMES = [
+  ['Citologia', ['Análise de Líquido Cavitário','Citologia por CAAF','Imunofenotipagem de Linfomas (PAAR)','Lavado Vesical - Citologia']],
+  ['Histopatologia', ['Histopatológico - Fragmentos','Histopatológico Cadeia Mamária Unilateral','Histopatológico com Margem Cirúrgica','Histopatológico de Órgão','Histopatológico - Fragmentos Endoscopia','Imuno-histoquímica']],
+];
+const PATO_ST = {
+  solicitada:{t:'Aguardando aceite', c:'enviada'},
+  aceita:{t:'Em análise', c:'aceita'},
+  laudo:{t:'Laudo anexado, falta concluir', c:'aceita'},
+  concluida:{t:'Concluída', c:'cadastrada'},
+  recusada:{t:'Recusada', c:'recusada'},
+  cancelada:{t:'Cancelada', c:'cancelada'},
+};
+const codP = id => 'PAT-' + String(id).padStart(5,'0');
+const patoSt = r => PATO_ST[r.status==='aceita' && r.laudo_path ? 'laudo' : r.status] || {t:r.status,c:''};
+const simNao = v => v ? 'Sim' : 'Não';
+const ehLab = () => estado.papelPato==='lab';
+const soPato = () => !!estado.papelPato && !estado.equipe;
+estado.pato = { filtro:null, busca:'', ext:null, timer:null };
+
+function patoSupabase(){
+  const ok = ({data,error}) => { if(error) throw error; return data; };
+  const sbp = () => api.cliente();
+  const acao = async (id,a,texto=null,path=null) => ok(await (await sbp()).rpc('pato_acao',{p_id:id,p_acao:a,p_texto:texto,p_path:path}));
+  return {
+    async papel(){ const {data,error}=await (await sbp()).rpc('pato_papel'); return error ? null : (data||null); },
+    async listar(){ const sb=await sbp(), tudo=[]; for(let i=0;;i+=1000){ const l=ok(await sb.from('pato_solicitacoes').select('*').order('id',{ascending:false}).range(i,i+999)); tudo.push(...l); if(l.length<1000) return tudo; } },
+    async sinal(){ const {data,error}=await (await sbp()).from('pato_solicitacoes').select('id,status,laudo_path').order('id',{ascending:false}).limit(1000); if(error) throw error; return data; },
+    async obter(id){ return ok(await (await sbp()).from('pato_solicitacoes').select('*').eq('id',id).maybeSingle()); },
+    async criar(linhas){ return ok(await (await sbp()).from('pato_solicitacoes').insert(linhas).select()); },
+    async editar(id,linha){ const r=ok(await (await sbp()).from('pato_solicitacoes').update(linha).eq('id',id).select()); if(!r.length) throw new Error('Esta solicitação já foi aceita e não pode mais ser editada.'); return r[0]; },
+    acao,
+    async anexar(id,file){ const path=`${id}/${Date.now()}.pdf`; ok(await (await sbp()).storage.from('pato-laudos').upload(path, new File([file],'laudo.pdf',{type:'application/pdf'}), {contentType:'application/pdf'})); return acao(id,'anexar',file.name,path); },
+    async linkLaudo(r){ return ok(await (await sbp()).storage.from('pato-laudos').createSignedUrl(r.laudo_path, 600)).signedUrl; },
+  };
+}
+const pato = patoSupabase();
+
+/* ---------- lista ---------- */
+const patoTxt = r => [codP(r.id),r.paciente,r.tutor,r.exame,r.solicitado_por,r.dados?.vet,r.dados?.clinica,r.dados?.ficha].join(' ').toLowerCase();
+async function telaPato(){
+  moldura(`<div class="carregando">Carregando…</div>`);
+  let todas; try{ todas=await pato.listar(); }catch(e){ moldura(`<div class="msg erro">${h(traduzErro(e))}</div>`); return; }
+  const P=estado.pato, f = P.filtro ??= (ehLab()?'':'solicitada');
+  const cont=s=>todas.filter(r=>r.status===s).length;
+  const abas=[['solicitada',ehLab()?'Aguardando aceite':'Novas'],['aceita','Em análise'],['concluida','Concluídas'],['recusada','Recusadas'],['cancelada','Canceladas'],['','Todas']];
+  const novas=cont('solicitada');
+  document.title=(!ehLab()&&novas?`(${novas}) `:'')+'Patologia · Tec Lab';
+  moldura(`
+  <div class="cab-lista"><h2>${ehLab()?'Exames enviados ao Prof. Fabrizio':'Exames de patologia'}</h2>
+    <input class="busca" id="pbusca" aria-label="Buscar" placeholder="Buscar paciente, tutor, nº, exame…" value="${h(P.busca)}">
+    <a class="btn sec" href="#/pato-extrato">Extrato</a>
+    ${ehLab()?`<a class="btn" href="#/pato-nova">+ Solicitar exame</a>`:''}</div>
+  <div class="abas">${abas.map(([s,t])=>`<button data-f="${s}" class="${f===s?'on':''}">${t}<span class="n">${s?cont(s):todas.length}</span></button>`).join('')}</div>
+  <div id="plista"></div>`);
+  const pintar=()=>{
+    const q=P.busca.trim().toLowerCase();
+    const l=todas.filter(r=>(!f||r.status===f)&&(!q||patoTxt(r).includes(q)));
+    $('#plista').innerHTML = l.length ? `<table class="tabela"><thead><tr><th>Nº</th><th class="opc">Solicitada</th><th>Paciente / tutor</th><th>Exame</th><th class="opc">Petlove</th><th>Situação</th></tr></thead><tbody>
+      ${l.map(r=>{ const s=patoSt(r); return `<tr class="click ${r.status==='solicitada'?'novo':''}" data-id="${r.id}">
+        <td><a href="#/pato/${r.id}"><b>${codP(r.id)}</b></a></td><td class="opc">${dataBR(r.criado_em)}<br><span style="color:var(--suave)">${horaBR(r.criado_em)}</span></td>
+        <td>${h(r.paciente||'–')}<br><span style="color:var(--suave)">${h(r.tutor||'')}</span></td><td>${h(r.exame)}${r.petlove?'<span class="so-cel">Petlove</span>':''}</td>
+        <td class="opc">${r.petlove?'<b>Sim</b>':'Não'}</td><td><span class="st quebra ${s.c}">${s.t}</span></td></tr>`; }).join('')}</tbody></table>`
+      : `<div class="vazio">${q?'Nada encontrado para essa busca.':f?'Nenhum exame nesta aba.':'Nenhum exame solicitado ainda.'}</div>`;
+    $$('#plista tr[data-id]').forEach(tr=>tr.onclick=()=>location.hash='#/pato/'+tr.dataset.id);
+  };
+  pintar();
+  $('#pbusca').oninput=e=>{ P.busca=e.target.value; pintar(); };
+  $$('.abas button').forEach(b=>b.onclick=()=>{ P.filtro=b.dataset.f; telaPato(); });
+  clearInterval(P.timer);
+  const assin=l=>l.slice(0,1000).map(r=>r.id+r.status+(r.laudo_path||'')).join();
+  const antes=assin(todas);
+  if(!DEMO) P.timer=setInterval(async ()=>{
+    if(location.hash!=='#/pato' && !(soPato() && /^(#\/?)?$/.test(location.hash))){ clearInterval(P.timer); return; }
+    try{ const n=await pato.sinal(); if(assin(n)===antes || $('.modal-fundo') || document.activeElement?.id==='pbusca') return;
+      const conta=(l,s)=>l.filter(r=>r.status===s).length;
+      if(!ehLab() && conta(n,'solicitada')>novas) toast('Nova solicitação de exame!');
+      if(ehLab() && conta(n,'concluida')>cont('concluida')) toast('Laudo concluído pelo Prof. Fabrizio!');
+      telaPato(); }catch{}
+  },30000);
+}
+
+/* ---------- formulário do laboratório ---------- */
+async function telaPatoForm(id){
+  if(!ehLab()){ location.hash='#/pato'; return; }
+  let base=null;
+  if(id){ base=await pato.obter(id); if(!base||base.status!=='solicitada'){ toast('Só dá para editar antes do aceite.'); location.hash='#/pato'; return; } }
+  const d=base?.dados||{};
+  const linha=(rot,k,v,cls='',x='')=>`<label class="campo ${cls}"><span class="pill">${rot}</span><input class="ln" data-d="${k}" value="${h(v||'')}" ${x}></label>`;
+  const seg=(rot,n,ops,v)=>`<div class="campo" style="flex:0 1 auto"><span class="pill">${rot}</span><span class="seg">${ops.map(([o,t])=>`<label><input type="radio" name="${n}" value="${o}" ${v===o?'checked':''}>${t}</label>`).join('')}</span></div>`;
+  const obrig='<small style="font-family:var(--sans);font-size:13px;color:var(--erro)">obrigatório</small>';
+  const conhecido=PATO_EXAMES.some(([,l])=>l.includes(base?.exame));
+  moldura(`
+  ${base?`<div class="msg aviso">Editando ${codP(base.id)}. Só é possível até o Prof. Fabrizio aceitar.</div>`:''}
+  <form id="pform" autocomplete="off" onsubmit="return false"><div class="folha">
+    <div class="cab"><div class="marca"><img src="${LOGO}" alt="Tec Lab"><div>Centro Diagnóstico Veterinário</div></div>
+      <div class="dir"><h1>Solicitação de Exame de Patologia</h1><div class="nota">Tec Lab → Prof. Fabrizio</div></div></div>
+    <hr class="div">
+    <div class="secao-cab"><span class="pill sec">Petlove?</span><span class="seg"><label><input type="radio" name="petlove" value="1" ${base?.petlove===true?'checked':''}>Sim</label><label><input type="radio" name="petlove" value="0" ${base?.petlove===false?'checked':''}>Não</label></span>${obrig}</div>
+    <hr class="div">
+    <div class="secao-cab" style="margin-bottom:0"><span class="pill sec">Tipo de exame</span>${obrig}</div>
+    ${base?'':'<p class="nota" style="text-align:left">Marcou mais de um? Cada exame vira uma solicitação com número e laudo próprios.</p>'}
+    ${PATO_EXAMES.map(([g,l])=>`<div class="subtit">${g}</div><div class="grade larga">${l.map(e=>`<div class="item"><label class="ck"><input type="${base?'radio':'checkbox'}" name="exame" value="${h(e)}" ${base?.exame===e?'checked':''}><span>${h(e)}</span></label></div>`).join('')}</div>`).join('')}
+    <div class="obs"><label for="poutro">Outro exame de patologia:</label> <input class="ln" id="poutro" value="${h(base&&!conhecido?base.exame:'')}"></div>
+    <hr class="div">
+    <div class="secao-cab" style="margin-bottom:0"><span class="pill sec">Paciente</span><small style="font-size:13px;color:var(--suave)">preencha o que vier na requisição</small></div>
+    <div class="lin">${linha('Nome do Paciente:','paciente',base?.paciente)}${linha('Tutor:','tutor',base?.tutor)}</div>
+    <div class="lin">${seg('Espécie:','pesp',[['Canina','Canina'],['Felina','Felina'],['Outra','Outra']],d.especie)}${linha('Raça:','raca',d.raca)}</div>
+    <div class="lin">${seg('Sexo:','psexo',[['M','M'],['F','F']],d.sexo)}${linha('Idade:','idade',d.idade)}${linha('Nº da ficha:','ficha',d.ficha)}</div>
+    <hr class="div">
+    <div class="secao-cab" style="margin-bottom:0"><span class="pill sec">Solicitante do exame</span><small style="font-size:13px;color:var(--suave)">quem pediu ao Tec Lab; é o nome que sai no laudo</small></div>
+    <div class="lin">${linha('Médico(a) Veterinário(a):','vet',d.vet)}${linha('CRMV:','crmv',d.crmv,'curto')}${linha('Clínica:','clinica',d.clinica)}</div>
+    <hr class="div">
+    <div class="secao-cab" style="margin-bottom:0"><span class="pill sec">Dados da lesão</span></div>
+    <label class="obs">Lesão: <input class="ln" data-d="lesao" value="${h(d.lesao||'')}"></label>
+    <label class="obs">Tempo de evolução: <input class="ln" data-d="tempo" value="${h(d.tempo||'')}"></label>
+    <label class="obs">Observação/Suspeita: <input class="ln" data-d="obs" value="${h(d.obs||'')}"></label>
+    <div class="mapa-wrap">
+      <div class="mapa"><div class="rot"><span>Ventral</span><span>Dorsal</span></div><div class="img" id="pmapa"><img src="${CORPO}" alt="Silhueta ventral e dorsal"></div>
+        <div class="dica">Toque na silhueta para marcar o local. Toque no ponto para apagar.</div></div>
+      <div class="locais"><span class="pill">Localização da biópsia ou citologia</span>
+        <div class="grade" style="margin-top:10px;grid-template-columns:repeat(auto-fill,minmax(150px,1fr))">${LOCAIS_BIOPSIA.map(l=>`<label class="ck"><input type="checkbox" name="plocal" value="${h(l)}" ${d.locais?.includes(l)?'checked':''}><span>${h(l)}</span></label>`).join('')}</div>
+        <label class="obs">Outro(s): <input class="ln" data-d="outro_local" value="${h(d.outro_local||'')}"></label></div>
+    </div>
+    <hr class="div">
+    <div class="secao-cab"><span class="pill sec">Comentários do Tec Lab</span></div>
+    <textarea id="pcoment" aria-label="Comentários do Tec Lab" placeholder="Recado do laboratório para o Prof. Fabrizio">${h(base?.comentarios||'')}</textarea>
+    <div class="lin">${linha('Repassado por (Tec Lab):','solicitado_por',base?base.solicitado_por:(estado.nomeSolicitante||estado.perfil?.nome||''))}</div>
+  </div></form>
+  <div class="barra nao-imprimir"><div class="barra-in"><div class="cont" id="pcont"></div><a class="btn sec" href="#/pato${base?'/'+base.id:''}">Cancelar</a><button class="btn" id="penviar"></button></div></div>`);
+  const pontos=[...(d.mapa||[])], mapa=$('#pmapa');
+  const desenhar=()=>{ $$('.ponto',mapa).forEach(p=>p.remove()); pontos.forEach((pt,i)=>{ const e=document.createElement('div'); e.className='ponto'; e.style.left=pt.x+'%'; e.style.top=pt.y+'%'; e.textContent=i+1; e.onclick=ev=>{ev.stopPropagation();pontos.splice(i,1);desenhar();}; mapa.appendChild(e); }); };
+  mapa.onclick=e=>{ const r=mapa.getBoundingClientRect(), x=(e.clientX-r.left)/r.width, y=(e.clientY-r.top)/r.height; pontos.push({x:+(x*100).toFixed(1),y:+(y*100).toFixed(1),lado:x<.5?'ventral':'dorsal'}); desenhar(); };
+  desenhar();
+  const outro=$('#poutro');
+  const exames=()=>[...$$('input[name=exame]:checked').map(i=>i.value), ...(outro.value.trim()?[outro.value.trim()]:[])];
+  const botao=()=>{ const n=exames().length; $('#pcont').textContent = n?`${n} ${n===1?'exame marcado':'exames marcados'}`:'Nenhum exame marcado'; $('#penviar').textContent = base?'Salvar alterações':n>1?`Enviar ${n} solicitações`:'Enviar solicitação'; };
+  if(base){ outro.oninput=()=>{ if(outro.value.trim()) $$('input[name=exame]').forEach(i=>i.checked=false); botao(); }; $$('input[name=exame]').forEach(i=>i.onchange=()=>{ outro.value=''; botao(); }); }
+  else $('#pform').addEventListener('input',botao);
+  botao();
+  $('#penviar').onclick=async ()=>{
+    const pl=$('input[name=petlove]:checked')?.value, ex=exames(), falta=[];
+    if(pl==null) falta.push('se é Petlove ou não'); if(!ex.length) falta.push('o tipo de exame');
+    if(falta.length){ await modal({titulo:'Falta preencher',html:`<ul>${falta.map(f=>`<li>${f}</li>`).join('')}</ul>`,ok:'Entendi',cancelar:'Fechar'}); return; }
+    const v=k=>$(`#pform [data-d="${k}"]`).value.trim()||null;
+    const dados={}; ['raca','idade','ficha','vet','crmv','clinica','lesao','tempo','obs','outro_local'].forEach(k=>{ if(v(k)) dados[k]=v(k); });
+    const e=$('input[name=pesp]:checked')?.value, s=$('input[name=psexo]:checked')?.value; if(e) dados.especie=e; if(s) dados.sexo=s;
+    const lc=$$('input[name=plocal]:checked').map(i=>i.value); if(lc.length) dados.locais=lc; if(pontos.length) dados.mapa=pontos;
+    const comum={petlove:pl==='1',paciente:v('paciente')?.toUpperCase()||null,tutor:v('tutor'),dados,comentarios:$('#pcoment').value.trim()||null,solicitado_por:v('solicitado_por')};
+    estado.nomeSolicitante=comum.solicitado_por;
+    const b=$('#penviar'); b.disabled=true;
+    try{
+      if(base){ await pato.editar(base.id,{...comum,exame:ex[0]}); toast('Alterações salvas.'); location.hash='#/pato/'+base.id; }
+      else{ const rs=await pato.criar(ex.map(x=>({...comum,exame:x}))); toast(`Enviado ao Prof. Fabrizio: ${rs.map(r=>codP(r.id)).join(', ')}`,5000); estado.pato.filtro=''; location.hash = rs.length===1?'#/pato/'+rs[0].id:'#/pato'; }
+    }catch(err){ b.disabled=false; await modal({titulo:'Não foi possível enviar',html:`<p>${h(traduzErro(err))}</p>`,ok:'OK',cancelar:'Fechar'}); }
+  };
+}
+
+/* ---------- ficha do exame ---------- */
+async function telaPatoVer(id){
+  const r=await pato.obter(id);
+  if(!r){ moldura(`<div class="vazio">Solicitação não encontrada.</div>`); return; }
+  const d=r.dados||{}, s=patoSt(r), L=ehLab();
+  const situ = {
+    solicitada: L?'Aguardando o aceite do Prof. Fabrizio.':'Confira os dados e aceite o exame.',
+    aceita: r.laudo_path ? (L?'Em análise. O laudo aparece aqui quando for concluído.':'Laudo anexado. Clique em Concluir para liberar ao Tec Lab.') : (L?`Aceita em ${dh(r.aceita_em)}. Em análise.`:'Anexe o laudo em PDF para poder concluir.'),
+    concluida:`Concluída em ${dh(r.concluida_em)}.`, recusada:`Recusada em ${dh(r.recusada_em)}. Motivo: ${h(r.motivo_recusa)}`, cancelada:'Cancelada pelo Tec Lab.'}[r.status];
+  const bt=(a,t,c='')=>`<button class="btn ${c}" data-pa="${a}">${t}</button>`;
+  let ac='';
+  if(L){ if(r.status==='solicitada') ac=`<a class="btn sec" href="#/pato-editar/${r.id}">Editar</a>`+bt('cancelar','Cancelar solicitação','perigo'); }
+  else{
+    if(r.status==='solicitada') ac=bt('aceitar','✓ Aceitar')+bt('recusar','Recusar','perigo');
+    if(r.status==='aceita') ac=bt('anexar',r.laudo_path?'Trocar PDF':'Anexar laudo (PDF)',r.laudo_path?'sec':'')+`<button class="btn" data-pa="concluir" ${r.laudo_path?'':'disabled title="Anexe o laudo primeiro"'}>✓ Concluir</button>`+(r.laudo_path?'':bt('recusar','Recusar','perigo'));
+    if(r.status==='concluida') ac=bt('reabrir','Reabrir para corrigir','sec');
+  }
+  const verLaudo = r.laudo_path && (!L || r.status==='concluida');
+  const dado=(t,v)=>`<div class="dado"><span>${t}</span><b>${h(v||'–')}</b></div>`;
+  const locs=[...(d.locais||[]),d.outro_local].filter(Boolean);
+  moldura(`
+  <div class="acoes-equipe"><div class="esp"><b>${s.t}</b><br>${situ}</div>${verLaudo?`<button class="btn ${L?'':'sec'}" data-pa="abrir">Abrir laudo</button>`:''}${ac}<input type="file" id="parq" accept="application/pdf,.pdf" class="oculto" aria-label="Laudo em PDF"></div>
+  <div class="ver-cab nao-imprimir"><a class="btn sec peq" href="#/pato">← Voltar</a><div class="esp"></div>${DEMO?'':'<button class="btn sec peq" onclick="print()">Imprimir / PDF</button>'}</div>
+  <div class="folha">
+    <div class="cab"><div class="marca"><img src="${LOGO}" alt="Tec Lab"><div>Centro Diagnóstico Veterinário</div></div>
+      <div class="dir"><h1>Solicitação de Exame de Patologia</h1><div class="cod">${codP(r.id)}</div><div style="margin-top:6px"><span class="st ${s.c}">${s.t}</span></div></div></div>
+    <hr class="div">
+    <div class="dados-grade">${dado('Tipo de exame',r.exame)}${dado('Petlove',simNao(r.petlove))}${dado('Solicitada em',dh(r.criado_em))}${dado('Repassado por (Tec Lab)',r.solicitado_por)}</div>
+    <div class="ver-sec"><span class="pill sec">Solicitante para o laudo</span><div class="dados-grade">${dado('Médico(a) veterinário(a)',d.vet)}${dado('CRMV',d.crmv)}${dado('Clínica',d.clinica)}</div></div>
+    ${r.comentarios?`<div class="ver-sec"><span class="pill sec">Comentários do Tec Lab</span><p style="margin:8px 0 0;white-space:pre-wrap;overflow-wrap:anywhere">${h(r.comentarios)}</p></div>`:''}
+    <hr class="div">
+    <div class="dados-grade">${dado('Paciente',r.paciente)}${dado('Tutor',r.tutor)}${dado('Espécie / raça',[d.especie,d.raca].filter(Boolean).join(' – '))}${dado('Sexo / idade',[d.sexo,d.idade].filter(Boolean).join(' · '))}${dado('Nº da ficha',d.ficha)}</div>
+    ${(d.lesao||d.tempo||d.obs||locs.length||d.mapa?.length)?`<div class="ver-sec"><span class="pill sec">Dados da lesão</span><div class="mapa-wrap"><div style="flex:1;min-width:220px;font-size:15px;line-height:1.6">
+      ${[['Lesão',d.lesao],['Tempo de evolução',d.tempo],['Obs./suspeita',d.obs],['Localização',locs.join(', ')]].filter(x=>x[1]).map(([t,v])=>`<div><b>${t}:</b> ${h(v)}</div>`).join('')}</div>
+      ${d.mapa?.length?`<div class="mapa" style="width:260px"><div class="rot"><span>Ventral</span><span>Dorsal</span></div><div class="img" style="cursor:default"><img src="${CORPO}" alt="">${d.mapa.map((m,i)=>`<div class="ponto" style="left:${+m.x}%;top:${+m.y}%;cursor:default">${i+1}</div>`).join('')}</div></div>`:''}</div></div>`:''}
+    ${verLaudo?`<div class="ver-sec"><span class="pill sec">Laudo</span><p style="margin:8px 0 0;overflow-wrap:anywhere">${h(r.laudo_nome)} · anexado em ${dh(r.laudo_em)}</p></div>`:''}
+  </div>`);
+  const arq=$('#parq');
+  arq.onchange=async ()=>{
+    const f=arq.files[0]; arq.value=''; if(!f) return;
+    if(f.size>25*1024*1024) return toast('O PDF passa de 25 MB. Reduza o arquivo e tente de novo.',4500);
+    if(!(await f.slice(0,1024).text()).includes('%PDF')) return toast('Esse arquivo não é um PDF. O laudo precisa estar em PDF.',4500);
+    const bts=$$('[data-pa]'); bts.forEach(b=>b.disabled=true); $('[data-pa=anexar]').textContent='Enviando…';
+    try{ await pato.anexar(r.id,f); toast('Laudo anexado. Agora clique em Concluir.',4000); }catch(e){ toast(traduzErro(e),5000); }
+    telaPatoVer(r.id);
+  };
+  $$('[data-pa]').forEach(b=>b.onclick=async ()=>{
+    const a=b.dataset.pa; let texto=null;
+    if(a==='anexar') return arq.click();
+    if(a==='abrir'){
+      const w = DEMO ? null : window.open('','_blank');
+      try{ const u=await pato.linkLaudo(r);
+        if(DEMO){ const dl=await window.claude?.use?.('downloads'); if(dl) await dl.save({filename:r.laudo_nome,data:await (await fetch(u)).blob()}); else window.open(u,'_blank'); }
+        else if(w){ w.opener=null; w.location=u; } else location.href=u;
+      }catch(e){ w?.close(); toast(traduzErro(e),4500); }
+      return;
+    }
+    if(a==='recusar'){ const v=await modal({titulo:'Recusar exame',campos:[{k:'m',rotulo:'Motivo (o Tec Lab vai ver)',obrig:true}],ok:'Recusar',perigo:true}); if(!v) return; texto=v.m; }
+    if(a==='cancelar' && !await modal({titulo:'Cancelar solicitação?',html:`<p>${codP(r.id)}${r.paciente?' – '+h(r.paciente):''}. O Prof. Fabrizio não vai mais receber este exame.</p>`,ok:'Cancelar solicitação',perigo:true})) return;
+    if(a==='reabrir' && !await modal({titulo:'Reabrir exame?',html:'<p>O Tec Lab deixa de ver o laudo até você concluir de novo.</p>',ok:'Reabrir'})) return;
+    b.disabled=true;
+    try{ await pato.acao(r.id,a,texto); toast({aceitar:'Exame aceito.',recusar:'Exame recusado.',cancelar:'Solicitação cancelada.',concluir:'Concluído! O laudo já está disponível para o Tec Lab.',reabrir:'Exame reaberto.'}[a],3500); }catch(e){ toast(traduzErro(e),5000); }
+    telaPatoVer(r.id);
+  });
+}
+
+/* ---------- extrato ---------- */
+const diaLocal = x => { const d=new Date(x); return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`; };
+const diaBR = s => s.split('-').reverse().join('/');
+async function telaPatoExtrato(){
+  moldura(`<div class="carregando">Carregando…</div>`);
+  let todas; try{ todas=await pato.listar(); }catch(e){ moldura(`<div class="msg erro">${h(traduzErro(e))}</div>`); return; }
+  const hj=new Date(), mes=n=>[diaLocal(new Date(hj.getFullYear(),hj.getMonth()+n,1)),diaLocal(new Date(hj.getFullYear(),hj.getMonth()+n+1,0))];
+  const F=estado.pato.ext ??= {de:mes(0)[0],ate:mes(0)[1],por:'criado_em',status:'',petlove:'',exame:''};
+  const tipos=[...new Set(todas.map(r=>r.exame))].sort((a,b)=>a.localeCompare(b,'pt-BR'));
+  const op=(ls,v)=>ls.map(([k,t])=>`<option value="${h(k)}" ${k===v?'selected':''}>${h(t)}</option>`).join('');
+  const sel=(k,rot,ls)=>`<label class="f"><span>${rot}</span><select data-x="${k}">${op(ls,F[k])}</select></label>`;
+  moldura(`
+  <div class="folha nao-imprimir"><div class="cab-lista"><h2>Extrato de exames</h2><a class="btn sec peq" href="#/pato">← Voltar</a></div>
+    <div class="abas"><button data-m="0">Este mês</button><button data-m="-1">Mês passado</button><button data-m="t">Tudo</button></div>
+    <div class="filtros">
+      <label class="f"><span>De</span><input type="date" data-x="de" value="${F.de}"></label><label class="f"><span>Até</span><input type="date" data-x="ate" value="${F.ate}"></label>
+      ${sel('por','Período conta pela data da',[['criado_em','Solicitação'],['concluida_em','Conclusão']])}
+      ${sel('status','Situação',[['','Todas'],['solicitada','Aguardando aceite'],['aceita','Em análise'],['concluida','Concluídas'],['recusada','Recusadas'],['cancelada','Canceladas']])}
+      ${sel('petlove','Petlove',[['','Todos'],['1','Só Petlove'],['0','Só não Petlove']])}
+      ${sel('exame','Tipo de exame',[['','Todos'],...tipos.map(t=>[t,t])])}
+    </div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap">${DEMO?'':'<button class="btn" id="xpdf">Imprimir / salvar PDF</button>'}<button class="btn sec" id="xcsv">Baixar planilha</button></div>
+  </div><div class="folha" id="xres"></div>`);
+  let lista=[];
+  const pintar=()=>{
+    lista=todas.filter(r=>{ const dt=r[F.por]&&diaLocal(r[F.por]); return (F.por==='criado_em'||r.status==='concluida') && dt && (!F.de||dt>=F.de)&&(!F.ate||dt<=F.ate)&&(!F.status||r.status===F.status)&&(!F.petlove||r.petlove===(F.petlove==='1'))&&(!F.exame||r.exame===F.exame); }).sort((a,b)=>a.id-b.id);
+    const n=x=>lista.filter(x).length, porTipo={}; lista.forEach(r=>porTipo[r.exame]=(porTipo[r.exame]||0)+1);
+    const per = F.de&&F.ate?`${diaBR(F.de)} a ${diaBR(F.ate)}`:F.de?`desde ${diaBR(F.de)}`:F.ate?`até ${diaBR(F.ate)}`:'todo o período';
+    const filt=[F.status&&'situação: '+PATO_ST[F.status].t, F.petlove&&(F.petlove==='1'?'só Petlove':'só não Petlove'), F.exame].filter(Boolean).join(' · ');
+    $('#xres').innerHTML=`<div class="cab"><div class="marca" style="width:130px"><img src="${LOGO}" alt="Tec Lab" style="width:120px"></div><div class="dir" style="text-align:left"><h1 style="font-size:24px">Extrato de exames de patologia</h1>
+      <div>Tec Lab / Prof. Fabrizio · ${per} (data da ${F.por==='criado_em'?'solicitação':'conclusão'})${filt?`<br>${h(filt)}`:''}</div></div></div>
+      <p style="margin:16px 0 10px"><b>${lista.length}</b> ${lista.length===1?'exame':'exames'} · <b>${n(r=>r.petlove)}</b> Petlove · <b>${n(r=>!r.petlove)}</b> não Petlove · <b>${n(r=>r.status==='concluida')}</b> ${n(r=>r.status==='concluida')===1?'concluído':'concluídos'}</p>
+      ${lista.length?`<div style="overflow-x:auto"><table class="tabela" style="box-shadow:none"><thead><tr><th>Nº</th><th>Solicitada</th><th>Paciente</th><th>Tutor</th><th>Tipo de exame</th><th>Petlove</th><th>Situação</th><th>Concluída</th></tr></thead><tbody>
+      ${lista.map(r=>`<tr><td style="white-space:nowrap">${codP(r.id)}</td><td>${dataBR(r.criado_em)}</td><td>${h(r.paciente||'–')}</td><td>${h(r.tutor||'–')}</td><td>${h(r.exame)}</td><td>${simNao(r.petlove)}</td><td>${patoSt(r).t}</td><td>${r.concluida_em?dataBR(r.concluida_em):'–'}</td></tr>`).join('')}</tbody></table></div>
+      <div class="ver-sec"><span class="pill sec">Total por tipo</span><ul>${Object.entries(porTipo).sort((a,b)=>b[1]-a[1]).map(([t,q])=>`<li>${h(t)}: <b>${q}</b></li>`).join('')}</ul></div>`:'<div class="vazio">Nenhum exame com esses filtros.</div>'}
+      <p style="font-size:12px;color:var(--suave);margin:16px 0 0">Emitido em ${dh(new Date().toISOString())}</p>`;
+    $('#xcsv').disabled=!lista.length;
+  };
+  pintar();
+  $$('[data-x]').forEach(i=>i.onchange=()=>{ F[i.dataset.x]=i.value; pintar(); });
+  $$('.abas [data-m]').forEach(b=>b.onclick=()=>{ [F.de,F.ate]=b.dataset.m==='t'?['','']:mes(+b.dataset.m); $('[data-x=de]').value=F.de; $('[data-x=ate]').value=F.ate; pintar(); });
+  const pdf=$('#xpdf'); if(pdf) pdf.onclick=()=>print();
+  $('#xcsv').onclick=async ()=>{
+    const esc=v=>{ v=String(v??''); if(/^[=+\-@\t\r]/.test(v)) v="'"+v; return `"${v.replace(/"/g,'""')}"`; };
+    const ls=[['Nº da solicitação','Solicitada em','Paciente','Tutor','Tipo de exame','Petlove','Situação','Concluída em','Solicitante','Clínica','Repassado por'],...lista.map(r=>[codP(r.id),dataBR(r.criado_em),r.paciente,r.tutor,r.exame,simNao(r.petlove),patoSt(r).t,r.concluida_em?dataBR(r.concluida_em):'',r.dados?.vet,r.dados?.clinica,r.solicitado_por])];
+    const blob=new Blob(['\ufeff'+ls.map(l=>l.map(esc).join(';')).join('\r\n')],{type:'text/csv;charset=utf-8'}), nome=`extrato-patologia-${F.de||'inicio'}-a-${F.ate||'hoje'}.csv`;
+    try{ const dl=await window.claude?.use?.('downloads'); if(dl){ await dl.save({filename:nome,data:blob}); return; } }catch{ return; }
+    const a=document.createElement('a'); a.href=URL.createObjectURL(blob); a.download=nome; a.click(); setTimeout(()=>URL.revokeObjectURL(a.href),2000);
+  };
+}
+
 /* ================== ROTEADOR ================== */
 async function rota(){
   try{
     if(/type=recovery/.test(location.hash) || estado.recuperacao){ estado.recuperacao=true; if(await api.sessao()) return telaLogin('nova'); }
     const s = await api.sessao();
     if(!s) return telaLogin();
-    if(!estado.perfil){ estado.perfil = await api.perfil(); estado.equipe = await api.ehEquipe(); }
+    if(!estado.perfil){ estado.perfil = await api.perfil(); estado.equipe = await api.ehEquipe(); estado.papelPato = await pato.papel(); }
     const [ , r, id ] = (location.hash.split('?')[0] || '#/').split('/');
     if(r!=='painel'){ document.title='Solicitações online · Tec Lab'; }
+    if(/^pato/.test(r||'') && !estado.papelPato){ location.hash='#/'; return; }
+    if(soPato() && !/^pato/.test(r||'')) return telaPato();
     switch(r){
+      case 'pato': return id ? telaPatoVer(id) : telaPato();
+      case 'pato-nova': return telaPatoForm();
+      case 'pato-editar': return telaPatoForm(id);
+      case 'pato-extrato': return telaPatoExtrato();
       case 'nova': return telaForm();
       case 'editar': return telaForm(id);
       case 'modelo': return telaForm(id,{modelo:true});
