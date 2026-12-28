@@ -177,7 +177,8 @@ textarea{width:100%;border:1.5px solid #c9d6cb;border-radius:8px;padding:8px 10p
 .st.quebra{white-space:normal;border-radius:10px}
 #plista{overflow-x:auto}
 .so-cel{display:none}
-@media (max-width:640px){.so-cel{display:block;font-weight:600;color:var(--verde-esc)}#plista .tabela{font-size:13px}#plista th,#plista td{padding:8px 6px}#plista td:first-child{white-space:nowrap}#plista .st{font-size:11px;padding:3px 7px}}
+#plista td.opc .st{white-space:nowrap}
+@media (max-width:640px){.so-cel{display:block;font-weight:600;color:var(--verde-esc)}.so-prazo{margin-top:6px;font-weight:400}#plista .tabela{font-size:13px}#plista th,#plista td{padding:8px 5px}#plista td:first-child{white-space:nowrap}#plista .st{font-size:11px;padding:3px 7px}}
 
 /* visualização */
 .ver-cab{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:12px}
@@ -992,6 +993,32 @@ function patoSupabase(){
 }
 const pato = patoSupabase();
 
+/* ---------- prazo (dias úteis, contados a partir da solicitação) ----------
+   Não contam: o dia do pedido, sábados, domingos e feriados nacionais. */
+const PATO_PRAZO = {Citologia:4, Histopatologia:9};
+const patoGrupo = r => PATO_EXAMES.find(([,l])=>l.includes(r.exame))?.[0] || r.dados?.grupo || null;
+function feriadosBR(ano){
+  const a=ano%19,b=Math.floor(ano/100),c=ano%100,d=Math.floor(b/4),e=b%4,f=Math.floor((b+8)/25),g=Math.floor((b-f+1)/3),
+    k=(19*a+b-d-g+15)%30,i=Math.floor(c/4),j=c%4,l=(32+2*e+2*i-k-j)%7,q=Math.floor((a+11*k+22*l)/451),z=k+l-7*q+114;
+  const sexta=new Date(ano,Math.floor(z/31)-1,z%31+1-2);   // Sexta-feira Santa = Páscoa - 2
+  return new Set([...['01-01','04-21','05-01','09-07','10-12','11-02','11-15','11-20','12-25'].map(x=>ano+'-'+x),diaLocal(sexta)]);
+}
+const ehUtil = d => d.getDay()%6!==0 && !feriadosBR(d.getFullYear()).has(diaLocal(d));
+const soDia = x => { const d=new Date(x); return new Date(d.getFullYear(),d.getMonth(),d.getDate()); };
+function somaUteis(de,n){ const d=soDia(de); while(n>0){ d.setDate(d.getDate()+1); if(ehUtil(d)) n--; } return d; }
+function uteisEntre(de,ate){ const d=soDia(de), f=soDia(ate); let n=0; while(d<f){ d.setDate(d.getDate()+1); if(ehUtil(d)) n++; } return n; }
+function patoPrazo(r){
+  const n=PATO_PRAZO[patoGrupo(r)];
+  if(!n || r.status==='recusada' || r.status==='cancelada') return null;
+  const fim=somaUteis(r.criado_em,n), data=dataBR(fim), du=x=>x===1?'1 dia útil':x+' dias úteis';
+  if(r.status==='concluida'){ const dia=soDia(r.concluida_em); return dia<=fim ? {n,data,t:'Entregue no prazo',c:'cadastrada'} : {n,data,t:'Entregue com atraso',c:'recusada'}; }
+  const hoje=soDia(new Date());
+  if(hoje>fim){ const x=uteisEntre(fim,hoje); return {n,data,t:x?`Atrasado ${du(x)}`:'Atrasado',c:'recusada'}; }
+  const x=uteisEntre(hoje,fim);
+  return x===0 ? {n,data,t:'Vence hoje',c:'enviada'} : {n,data,t:(x===1?'Falta ':'Faltam ')+du(x),c:x===1?'enviada':'aceita'};
+}
+const patoChip = r => { const p=patoPrazo(r); return p?`<span class="st quebra ${p.c}">${p.t}</span><br><span style="font-size:12px;color:var(--suave)">prazo ${p.data}</span>`:'–'; };
+
 /* ---------- lista ---------- */
 const patoTxt = r => [codP(r.id),r.paciente,r.tutor,r.exame,r.solicitado_por,r.dados?.vet,r.dados?.clinica,r.dados?.ficha].join(' ').toLowerCase();
 async function telaPato(){
@@ -1012,11 +1039,11 @@ async function telaPato(){
   const pintar=()=>{
     const q=P.busca.trim().toLowerCase();
     const l=todas.filter(r=>(!f||r.status===f)&&(!q||patoTxt(r).includes(q)));
-    $('#plista').innerHTML = l.length ? `<table class="tabela"><thead><tr><th>Nº</th><th class="opc">Solicitada</th><th>Paciente / tutor</th><th>Exame</th><th class="opc">Petlove</th><th>Situação</th></tr></thead><tbody>
+    $('#plista').innerHTML = l.length ? `<table class="tabela"><thead><tr><th>Nº</th><th class="opc">Solicitada</th><th>Paciente / tutor</th><th>Exame</th><th class="opc">Petlove</th><th>Situação</th><th class="opc">Prazo</th></tr></thead><tbody>
       ${l.map(r=>{ const s=patoSt(r); return `<tr class="click ${r.status==='solicitada'?'novo':''}" data-id="${r.id}">
-        <td><a href="#/pato/${r.id}"><b>${codP(r.id)}</b></a></td><td class="opc">${dataBR(r.criado_em)}<br><span style="color:var(--suave)">${horaBR(r.criado_em)}</span></td>
+        <td style="white-space:nowrap"><a href="#/pato/${r.id}"><b>${codP(r.id)}</b></a></td><td class="opc">${dataBR(r.criado_em)}<br><span style="color:var(--suave)">${horaBR(r.criado_em)}</span></td>
         <td>${h(r.paciente||'–')}<br><span style="color:var(--suave)">${h(r.tutor||'')}</span></td><td>${h(r.exame)}${r.petlove?'<span class="so-cel">Petlove</span>':''}</td>
-        <td class="opc">${r.petlove?'<b>Sim</b>':'Não'}</td><td><span class="st quebra ${s.c}">${s.t}</span></td></tr>`; }).join('')}</tbody></table>`
+        <td class="opc">${r.petlove?'<b>Sim</b>':'Não'}</td><td><span class="st quebra ${s.c}">${s.t}</span><div class="so-cel so-prazo">${patoPrazo(r)?patoChip(r):''}</div></td><td class="opc">${patoChip(r)}</td></tr>`; }).join('')}</tbody></table>`
       : `<div class="vazio">${q?'Nada encontrado para essa busca.':f?'Nenhum exame nesta aba.':'Nenhum exame solicitado ainda.'}</div>`;
     $$('#plista tr[data-id]').forEach(tr=>tr.onclick=()=>location.hash='#/pato/'+tr.dataset.id);
   };
@@ -1055,9 +1082,11 @@ async function telaPatoForm(id){
     <div class="secao-cab"><span class="pill sec">Petlove?</span><span class="seg"><label><input type="radio" name="petlove" value="1" ${base?.petlove===true?'checked':''}>Sim</label><label><input type="radio" name="petlove" value="0" ${base?.petlove===false?'checked':''}>Não</label></span>${obrig}</div>
     <hr class="div">
     <div class="secao-cab" style="margin-bottom:0"><span class="pill sec">Tipo de exame</span>${obrig}</div>
+    <p class="nota" style="text-align:left">Prazo a partir do envio: citologia em 4 dias úteis, histopatologia em 9 dias úteis.</p>
     ${base?'':'<p class="nota" style="text-align:left">Marcou mais de um? Cada exame vira uma solicitação com número e laudo próprios.</p>'}
     ${PATO_EXAMES.map(([g,l])=>`<div class="subtit">${g}</div><div class="grade larga">${l.map(e=>`<div class="item"><label class="ck"><input type="${base?'radio':'checkbox'}" name="exame" value="${h(e)}" ${base?.exame===e?'checked':''}><span>${h(e)}</span></label></div>`).join('')}</div>`).join('')}
     <div class="obs"><label for="poutro">Outro exame de patologia:</label> <input class="ln" id="poutro" value="${h(base&&!conhecido?base.exame:'')}"></div>
+    <div class="lin ${base&&!conhecido?'':'oculto'}" id="pgrupo">${seg('Este exame é de:','pgr',[['Citologia','Citologia (4 dias úteis)'],['Histopatologia','Histopatologia (9 dias úteis)']],d.grupo)}</div>
     <hr class="div">
     <div class="secao-cab" style="margin-bottom:0"><span class="pill sec">Paciente</span><small style="font-size:13px;color:var(--suave)">preencha o que vier na requisição</small></div>
     <div class="lin">${linha('Nome do Paciente:','paciente',base?.paciente)}${linha('Tutor:','tutor',base?.tutor)}</div>
@@ -1090,18 +1119,19 @@ async function telaPatoForm(id){
   desenhar();
   const outro=$('#poutro');
   const exames=()=>[...$$('input[name=exame]:checked').map(i=>i.value), ...(outro.value.trim()?[outro.value.trim()]:[])];
-  const botao=()=>{ const n=exames().length; $('#pcont').textContent = n?`${n} ${n===1?'exame marcado':'exames marcados'}`:'Nenhum exame marcado'; $('#penviar').textContent = base?'Salvar alterações':n>1?`Enviar ${n} solicitações`:'Enviar solicitação'; };
+  const botao=()=>{ const n=exames().length; $('#pgrupo').classList.toggle('oculto',!outro.value.trim()); $('#pcont').textContent = n?`${n} ${n===1?'exame marcado':'exames marcados'}`:'Nenhum exame marcado'; $('#penviar').textContent = base?'Salvar alterações':n>1?`Enviar ${n} solicitações`:'Enviar solicitação'; };
   if(base){ outro.oninput=()=>{ if(outro.value.trim()) $$('input[name=exame]').forEach(i=>i.checked=false); botao(); }; $$('input[name=exame]').forEach(i=>i.onchange=()=>{ outro.value=''; botao(); }); }
   else $('#pform').addEventListener('input',botao);
   botao();
   $('#penviar').onclick=async ()=>{
     const pl=$('input[name=petlove]:checked')?.value, ex=exames(), falta=[];
     if(pl==null) falta.push('se é Petlove ou não'); if(!ex.length) falta.push('o tipo de exame');
+    const gr=outro.value.trim() ? $('input[name=pgr]:checked')?.value : null; if(outro.value.trim()&&!gr) falta.push('se o outro exame é de citologia ou de histopatologia');
     if(falta.length){ await modal({titulo:'Falta preencher',html:`<ul>${falta.map(f=>`<li>${f}</li>`).join('')}</ul>`,ok:'Entendi',cancelar:'Fechar'}); return; }
     const v=k=>$(`#pform [data-d="${k}"]`).value.trim()||null;
     const dados={}; ['raca','idade','ficha','vet','crmv','clinica','lesao','tempo','obs','outro_local'].forEach(k=>{ if(v(k)) dados[k]=v(k); });
     const e=$('input[name=pesp]:checked')?.value, s=$('input[name=psexo]:checked')?.value; if(e) dados.especie=e; if(s) dados.sexo=s;
-    const lc=$$('input[name=plocal]:checked').map(i=>i.value); if(lc.length) dados.locais=lc; if(pontos.length) dados.mapa=pontos;
+    const lc=$$('input[name=plocal]:checked').map(i=>i.value); if(lc.length) dados.locais=lc; if(pontos.length) dados.mapa=pontos; if(gr) dados.grupo=gr;
     const comum={petlove:pl==='1',paciente:v('paciente')?.toUpperCase()||null,tutor:v('tutor'),dados,comentarios:$('#pcoment').value.trim()||null,solicitado_por:v('solicitado_por')};
     estado.nomeSolicitante=comum.solicitado_por;
     const b=$('#penviar'); b.disabled=true;
@@ -1129,17 +1159,18 @@ async function telaPatoVer(id){
     if(r.status==='aceita') ac=bt('anexar',r.laudo_path?'Trocar PDF':'Anexar laudo (PDF)',r.laudo_path?'sec':'')+`<button class="btn" data-pa="concluir" ${r.laudo_path?'':'disabled title="Anexe o laudo primeiro"'}>✓ Concluir</button>`+(r.laudo_path?'':bt('recusar','Recusar','perigo'));
     if(r.status==='concluida') ac=bt('reabrir','Reabrir para corrigir','sec');
   }
+  const pz=patoPrazo(r);
   const verLaudo = r.laudo_path && (!L || r.status==='concluida');
   const dado=(t,v)=>`<div class="dado"><span>${t}</span><b>${h(v||'–')}</b></div>`;
   const locs=[...(d.locais||[]),d.outro_local].filter(Boolean);
   moldura(`
-  <div class="acoes-equipe"><div class="esp"><b>${s.t}</b><br>${situ}</div>${verLaudo?`<button class="btn ${L?'':'sec'}" data-pa="abrir">Abrir laudo</button>`:''}${ac}<input type="file" id="parq" accept="application/pdf,.pdf" class="oculto" aria-label="Laudo em PDF"></div>
+  <div class="acoes-equipe"><div class="esp"><b>${s.t}</b><br>${situ}${pz?`<div style="margin-top:6px"><span class="st ${pz.c}">${pz.t}</span> &nbsp;Prazo: <b>${pz.data}</b> (${pz.n} dias úteis)</div>`:''}</div>${verLaudo?`<button class="btn ${L?'':'sec'}" data-pa="abrir">Abrir laudo</button>`:''}${ac}<input type="file" id="parq" accept="application/pdf,.pdf" class="oculto" aria-label="Laudo em PDF"></div>
   <div class="ver-cab nao-imprimir"><a class="btn sec peq" href="#/pato">← Voltar</a><div class="esp"></div>${DEMO?'':'<button class="btn sec peq" onclick="print()">Imprimir / PDF</button>'}</div>
   <div class="folha">
     <div class="cab"><div class="marca"><img src="${LOGO}" alt="Tec Lab"><div>Centro Diagnóstico Veterinário</div></div>
       <div class="dir"><h1>Solicitação de Exame de Patologia</h1><div class="cod">${codP(r.id)}</div><div style="margin-top:6px"><span class="st ${s.c}">${s.t}</span></div></div></div>
     <hr class="div">
-    <div class="dados-grade">${dado('Tipo de exame',r.exame)}${dado('Petlove',simNao(r.petlove))}${dado('Solicitada em',dh(r.criado_em))}${dado('Repassado por (Tec Lab)',r.solicitado_por)}</div>
+    <div class="dados-grade">${dado('Tipo de exame',r.exame)}${dado('Petlove',simNao(r.petlove))}${dado('Solicitada em',dh(r.criado_em))}${pz?dado('Prazo do laudo',`${pz.data} (${pz.n} dias úteis)`):''}${dado('Repassado por (Tec Lab)',r.solicitado_por)}</div>
     <div class="ver-sec"><span class="pill sec">Solicitante para o laudo</span><div class="dados-grade">${dado('Médico(a) veterinário(a)',d.vet)}${dado('CRMV',d.crmv)}${dado('Clínica',d.clinica)}</div></div>
     ${r.comentarios?`<div class="ver-sec"><span class="pill sec">Comentários do Tec Lab</span><p style="margin:8px 0 0;white-space:pre-wrap;overflow-wrap:anywhere">${h(r.comentarios)}</p></div>`:''}
     <hr class="div">
@@ -1222,7 +1253,7 @@ async function telaPatoExtrato(){
   const pdf=$('#xpdf'); if(pdf) pdf.onclick=()=>print();
   $('#xcsv').onclick=async ()=>{
     const esc=v=>{ v=String(v??''); if(/^[=+\-@\t\r]/.test(v)) v="'"+v; return `"${v.replace(/"/g,'""')}"`; };
-    const ls=[['Nº da solicitação','Solicitada em','Paciente','Tutor','Tipo de exame','Petlove','Situação','Concluída em','Solicitante','Clínica','Repassado por'],...lista.map(r=>[codP(r.id),dataBR(r.criado_em),r.paciente,r.tutor,r.exame,simNao(r.petlove),patoSt(r).t,r.concluida_em?dataBR(r.concluida_em):'',r.dados?.vet,r.dados?.clinica,r.solicitado_por])];
+    const ls=[['Nº da solicitação','Solicitada em','Paciente','Tutor','Tipo de exame','Petlove','Situação','Prazo','Concluída em','Situação do prazo','Solicitante','Clínica','Repassado por'],...lista.map(r=>[codP(r.id),dataBR(r.criado_em),r.paciente,r.tutor,r.exame,simNao(r.petlove),patoSt(r).t,patoPrazo(r)?.data,r.concluida_em?dataBR(r.concluida_em):'',patoPrazo(r)?.t,r.dados?.vet,r.dados?.clinica,r.solicitado_por])];
     const blob=new Blob(['\ufeff'+ls.map(l=>l.map(esc).join(';')).join('\r\n')],{type:'text/csv;charset=utf-8'}), nome=`extrato-patologia-${F.de||'inicio'}-a-${F.ate||'hoje'}.csv`;
     try{ const dl=await window.claude?.use?.('downloads'); if(dl){ await dl.save({filename:nome,data:blob}); return; } }catch{ return; }
     const a=document.createElement('a'); a.href=URL.createObjectURL(blob); a.download=nome; a.click(); setTimeout(()=>URL.revokeObjectURL(a.href),2000);
